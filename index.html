@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ultimate 3D Racing</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Use Import Maps to correctly load ES Modules and resolve 'export' syntax errors -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.module.js",
+                "cannon-es": "https://unpkg.com/cannon-es@0.20.0/dist/cannon-es.js"
+            }
+        }
+    </script>
+
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #111; user-select: none; }
+        #game-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; }
+        
+        /* UI Layers */
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10; pointer-events: none; display: none; }
+        #menu-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 20; background: linear-gradient(135deg, rgba(15,23,42,0.95), rgba(0,0,0,0.95)); display: flex; flex-direction: column; align-items: center; justify-content: center; backdrop-filter: blur(10px); }
+        
+        /* Digital HUD Font */
+        .digital { font-family: 'Courier New', Courier, monospace; font-weight: 900; }
+        
+        /* Track Cards */
+        .track-card { transition: all 0.2s; cursor: pointer; border: 2px solid transparent; }
+        .track-card:hover { transform: translateY(-5px); border-color: #3b82f6; box-shadow: 0 10px 25px rgba(59,130,246,0.3); }
+        .track-card.selected { border-color: #10b981; box-shadow: 0 0 20px rgba(16,185,129,0.4); transform: scale(1.05); }
+    </style>
+</head>
+<body>
+
+    <!-- Game Canvas -->
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Track Select Menu -->
+    <div id="menu-layer">
+        <h1 class="text-6xl font-black mb-2 italic text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-emerald-400 drop-shadow-lg tracking-tighter">DRIFT RACER</h1>
+        <p class="text-gray-400 mb-10 text-lg">Select a track and start your engine</p>
+
+        <div class="flex gap-6 mb-12" id="track-selection">
+            <!-- Forest Track -->
+            <div class="track-card bg-gray-800 rounded-xl overflow-hidden w-64 selected pointer-events-auto" data-track="forest">
+                <div class="h-32 bg-green-700 flex items-center justify-center">
+                    <span class="text-4xl">🌲</span>
+                </div>
+                <div class="p-4 text-center">
+                    <h3 class="text-white font-bold text-xl">Forest Circuit</h3>
+                    <p class="text-gray-400 text-sm mt-1">High grip, dense trees</p>
+                </div>
+            </div>
+
+            <!-- Desert Track -->
+            <div class="track-card bg-gray-800 rounded-xl overflow-hidden w-64 pointer-events-auto" data-track="desert">
+                <div class="h-32 bg-yellow-600 flex items-center justify-center">
+                    <span class="text-4xl">🌵</span>
+                </div>
+                <div class="p-4 text-center">
+                    <h3 class="text-white font-bold text-xl">Desert Drift</h3>
+                    <p class="text-gray-400 text-sm mt-1">Sandy physics, wide corners</p>
+                </div>
+            </div>
+
+            <!-- Snow Track -->
+            <div class="track-card bg-gray-800 rounded-xl overflow-hidden w-64 pointer-events-auto" data-track="snow">
+                <div class="h-32 bg-blue-200 flex items-center justify-center">
+                    <span class="text-4xl">❄️</span>
+                </div>
+                <div class="p-4 text-center">
+                    <h3 class="text-white font-bold text-xl">Alpine Pass</h3>
+                    <p class="text-gray-400 text-sm mt-1">Low friction, icy roads</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="text-gray-500 mb-8 flex gap-6 text-sm">
+            <div><strong class="text-white">WASD / Arrows</strong>: Drive</div>
+            <div><strong class="text-white">Space</strong>: Handbrake / Drift</div>
+            <div><strong class="text-white">R</strong>: Reset Car</div>
+        </div>
+
+        <button id="start-btn" class="px-10 py-4 bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 text-white rounded-full font-black text-xl shadow-[0_0_20px_rgba(37,99,235,0.4)] pointer-events-auto transition-transform active:scale-95">
+            START RACE
+        </button>
+    </div>
+
+    <!-- In-Game HUD -->
+    <div id="ui-layer">
+        <!-- Speedometer -->
+        <div class="absolute bottom-8 right-8 text-right bg-black/50 p-4 rounded-xl backdrop-blur-sm border border-white/10">
+            <div class="text-white drop-shadow-md">
+                <span id="speed" class="text-6xl digital italic text-transparent bg-clip-text bg-gradient-to-b from-white to-gray-400">0</span>
+                <span class="text-xl text-gray-300 font-bold ml-1">KM/H</span>
+            </div>
+            <div class="w-full bg-gray-700 h-2 mt-2 rounded-full overflow-hidden">
+                <div id="rpm-bar" class="bg-gradient-to-r from-green-400 to-red-500 h-full w-0 transition-all duration-100"></div>
+            </div>
+        </div>
+        
+        <!-- Controls hint -->
+        <div class="absolute top-8 left-8 text-white/50 text-sm font-bold tracking-widest uppercase">
+            [R] Reset Position
+        </div>
+    </div>
+
+<script type="module">
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+
+class RacingGame {
+    constructor() {
+        this.selectedTrack = 'forest';
+        this.keys = { w:false, a:false, s:false, d:false, space:false };
+        
+        // Physics parameters for the car mechanics
+        this.carParams = {
+            mass: 1200,
+            engineForce: 2500,
+            brakeForce: 100,
+            maxSteerVal: 0.5,
+            suspensionStiffness: 45,
+            suspensionRestLength: 0.4,
+            frictionSlip: 3.0, // Base grip
+            driftFriction: 0.8 // Grip during handbrake
+        };
+
+        this.initUI();
+    }
+
+    initUI() {
+        // Track Selection Logic
+        const cards = document.querySelectorAll('.track-card');
+        cards.forEach(card => {
+            card.addEventListener('click', () => {
+                cards.forEach(c => c.classList.remove('selected'));
+                card.classList.add('selected');
+                this.selectedTrack = card.dataset.track;
+            });
+        });
+
+        // Start Button
+        document.getElementById('start-btn').addEventListener('click', () => {
+            document.getElementById('menu-layer').style.display = 'none';
+            document.getElementById('ui-layer').style.display = 'block';
+            this.startGame();
+        });
+
+        // Keyboard Inputs
+        document.addEventListener('keydown', (e) => this.handleKey(e, true));
+        document.addEventListener('keyup', (e) => this.handleKey(e, false));
+    }
+
+    handleKey(e, isDown) {
+        const key = e.key.toLowerCase();
+        if (key === 'w' || e.key === 'ArrowUp') this.keys.w = isDown;
+        if (key === 's' || e.key === 'ArrowDown') this.keys.s = isDown;
+        if (key === 'a' || e.key === 'ArrowLeft') this.keys.a = isDown;
+        if (key === 'd' || e.key === 'ArrowRight') this.keys.d = isDown;
+        if (e.key === ' ') this.keys.space = isDown;
+        
+        // Reset Car
+        if (key === 'r' && isDown && this.chassisBody) {
+            this.chassisBody.position.set(0, 3, 0);
+            this.chassisBody.velocity.set(0,0,0);
+            this.chassisBody.angularVelocity.set(0,0,0);
+            this.chassisBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0,1,0), 0);
+        }
+    }
+
+    startGame() {
+        this.initThree();
+        this.initPhysics();
+        this.buildCar();
+        this.buildTrack(this.selectedTrack);
+        
+        this.clock = new THREE.Clock();
+        this.animate();
+    }
+
+    initThree() {
+        this.scene = new THREE.Scene();
+        
+        this.camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 1000);
+        
+        this.renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('game-canvas'), antialias: true });
+        this.renderer.setSize(window.innerWidth, window.innerHeight);
+        this.renderer.shadowMap.enabled = true;
+        this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+        // Lighting
+        this.ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+        this.scene.add(this.ambientLight);
+
+        this.dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        this.dirLight.position.set(100, 150, 50);
+        this.dirLight.castShadow = true;
+        this.dirLight.shadow.mapSize.width = 2048;
+        this.dirLight.shadow.mapSize.height = 2048;
+        this.dirLight.shadow.camera.near = 0.5;
+        this.dirLight.shadow.camera.far = 500;
+        
+        const d = 100;
+        this.dirLight.shadow.camera.left = -d;
+        this.dirLight.shadow.camera.right = d;
+        this.dirLight.shadow.camera.top = d;
+        this.dirLight.shadow.camera.bottom = -d;
+        this.scene.add(this.dirLight);
+
+        window.addEventListener('resize', () => {
+            this.camera.aspect = window.innerWidth / window.innerHeight;
+            this.camera.updateProjectionMatrix();
+            this.renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    }
+
+    initPhysics() {
+        this.world = new CANNON.World({
+            gravity: new CANNON.Vec3(0, -9.81, 0)
+        });
+        this.world.broadphase = new CANNON.SAPBroadphase(this.world);
+        this.world.solver.iterations = 10;
+
+        // Physics Materials
+        this.groundMat = new CANNON.Material('ground');
+        this.wheelMat = new CANNON.Material('wheel');
+        
+        const contactMaterial = new CANNON.ContactMaterial(this.groundMat, this.wheelMat, {
+            friction: 0.3,
+            restitution: 0.0,
+            contactEquationStiffness: 1000,
+        });
+        this.world.addContactMaterial(contactMaterial);
+    }
+
+    buildCar() {
+        // --- 1. Visual Car Model (Three.js) ---
+        this.carGroup = new THREE.Group();
+        
+        // Main Body
+        const bodyGeo = new THREE.BoxGeometry(1.8, 0.5, 4);
+        const bodyMat = new THREE.MeshStandardMaterial({ color: 0xcc0000, roughness: 0.2, metalness: 0.7 });
+        const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+        bodyMesh.position.y = 0.4;
+        bodyMesh.castShadow = true;
+        this.carGroup.add(bodyMesh);
+
+        // Cabin/Roof
+        const cabinGeo = new THREE.BoxGeometry(1.4, 0.4, 1.8);
+        const cabinMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.1 });
+        const cabinMesh = new THREE.Mesh(cabinGeo, cabinMat);
+        cabinMesh.position.set(0, 0.85, -0.2);
+        cabinMesh.castShadow = true;
+        this.carGroup.add(cabinMesh);
+
+        // Spoiler
+        const spoilerGeo = new THREE.BoxGeometry(1.6, 0.05, 0.4);
+        const spoilerMesh = new THREE.Mesh(spoilerGeo, bodyMat);
+        spoilerMesh.position.set(0, 0.8, 1.8);
+        spoilerMesh.castShadow = true;
+        this.carGroup.add(spoilerMesh);
+        
+        // Spoiler Struts
+        const strutGeo = new THREE.BoxGeometry(0.1, 0.3, 0.1);
+        const strutMat = new THREE.MeshStandardMaterial({ color: 0x000000 });
+        const strut1 = new THREE.Mesh(strutGeo, strutMat); strut1.position.set(-0.5, 0.6, 1.8);
+        const strut2 = new THREE.Mesh(strutGeo, strutMat); strut2.position.set(0.5, 0.6, 1.8);
+        this.carGroup.add(strut1); this.carGroup.add(strut2);
+
+        this.scene.add(this.carGroup);
+
+        // Visual Wheels
+        this.wheelMeshes = [];
+        const wGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.3, 24);
+        wGeo.rotateZ(Math.PI / 2);
+        const wMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.9 });
+        for(let i=0; i<4; i++) {
+            const wMesh = new THREE.Mesh(wGeo, wMat);
+            wMesh.castShadow = true;
+            this.scene.add(wMesh);
+            this.wheelMeshes.push(wMesh);
+        }
+
+        // --- 2. Physics Car (Cannon-es RaycastVehicle) ---
+        const chassisShape = new CANNON.Box(new CANNON.Vec3(0.9, 0.25, 2));
+        this.chassisBody = new CANNON.Body({ mass: this.carParams.mass });
+        this.chassisBody.addShape(chassisShape, new CANNON.Vec3(0, 0.4, 0));
+        this.chassisBody.position.set(0, 3, 0);
+        
+        this.vehicle = new CANNON.RaycastVehicle({
+            chassisBody: this.chassisBody,
+            indexRightAxis: 0,
+            indexUpAxis: 1,
+            indexForwardAxis: 2
+        });
+
+        const wheelOptions = {
+            radius: 0.35,
+            directionLocal: new CANNON.Vec3(0, -1, 0),
+            suspensionStiffness: this.carParams.suspensionStiffness,
+            suspensionRestLength: this.carParams.suspensionRestLength,
+            frictionSlip: this.carParams.frictionSlip,
+            dampingRelaxation: 2.3,
+            dampingCompression: 4.4,
+            maxSuspensionForce: 100000,
+            rollInfluence: 0.1,
+            axleLocal: new CANNON.Vec3(-1, 0, 0),
+            chassisConnectionPointLocal: new CANNON.Vec3(1, 0.3, 0),
+            maxSuspensionTravel: 0.3,
+            customSlidingRotationalSpeed: -30,
+            useCustomSlidingRotationalSpeed: true
+        };
+
+        const wX = 0.9;
+        const wZ = 1.2;
+
+        // Front Left
+        wheelOptions.chassisConnectionPointLocal.set(wX, 0.3, wZ);
+        this.vehicle.addWheel(wheelOptions);
+        // Front Right
+        wheelOptions.chassisConnectionPointLocal.set(-wX, 0.3, wZ);
+        this.vehicle.addWheel(wheelOptions);
+        // Back Left
+        wheelOptions.chassisConnectionPointLocal.set(wX, 0.3, -wZ);
+        this.vehicle.addWheel(wheelOptions);
+        // Back Right
+        wheelOptions.chassisConnectionPointLocal.set(-wX, 0.3, -wZ);
+        this.vehicle.addWheel(wheelOptions);
+
+        this.vehicle.addToWorld(this.world);
+
+        // Wheel bodies for raycast physics sync
+        this.wheelBodies = [];
+        this.vehicle.wheelInfos.forEach((wheel) => {
+            const cylinderShape = new CANNON.Cylinder(wheel.radius, wheel.radius, wheel.radius / 2, 20);
+            const wheelBody = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, collisionFilterGroup: 0 });
+            const q = new CANNON.Quaternion();
+            q.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), -Math.PI / 2);
+            wheelBody.addShape(cylinderShape, new CANNON.Vec3(), q);
+            this.wheelBodies.push(wheelBody);
+            this.world.addBody(wheelBody);
+        });
+    }
+
+    createCheckerboardTexture(color1, color2, repeat) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 512;
+        canvas.height = 512;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = color1;
+        ctx.fillRect(0, 0, 512, 512);
+        ctx.fillStyle = color2;
+        ctx.fillRect(0, 0, 256, 256);
+        ctx.fillRect(256, 256, 256, 256);
+        
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(repeat, repeat);
+        return tex;
+    }
+
+    buildTrack(trackId) {
+        // Base environment settings based on track
+        let bgColor, lightColor, groundColor, groundColor2;
+        
+        switch(trackId) {
+            case 'forest':
+                bgColor = 0x87CEEB; lightColor = 0xffffff;
+                groundColor = '#3a5a2a'; groundColor2 = '#446a32';
+                this.scene.fog = new THREE.FogExp2(bgColor, 0.005);
+                this.carParams.frictionSlip = 3.5; // High Grip
+                break;
+            case 'desert':
+                bgColor = 0xe0cda9; lightColor = 0xffeebb;
+                groundColor = '#d2b48c'; groundColor2 = '#c2a47c';
+                this.scene.fog = new THREE.FogExp2(bgColor, 0.008);
+                this.carParams.frictionSlip = 2.0; // Slippery sand
+                break;
+            case 'snow':
+                bgColor = 0xddeeff; lightColor = 0xeef5ff;
+                groundColor = '#ffffff'; groundColor2 = '#f0f8ff';
+                this.scene.fog = new THREE.FogExp2(bgColor, 0.01);
+                this.carParams.frictionSlip = 1.2; // Very icy
+                break;
+        }
+
+        this.scene.background = new THREE.Color(bgColor);
+        this.dirLight.color = new THREE.Color(lightColor);
+
+        // 1. Endless Ground Plane
+        const groundGeo = new THREE.PlaneGeometry(1000, 1000);
+        const groundTex = this.createCheckerboardTexture(groundColor, groundColor2, 100);
+        const groundMat = new THREE.MeshLambertMaterial({ map: groundTex });
+        const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+        groundMesh.rotation.x = -Math.PI / 2;
+        groundMesh.receiveShadow = true;
+        this.scene.add(groundMesh);
+
+        const groundShape = new CANNON.Plane();
+        const groundBody = new CANNON.Body({ mass: 0, material: this.groundMat });
+        groundBody.addShape(groundShape);
+        groundBody.quaternion.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), -Math.PI / 2);
+        this.world.addBody(groundBody);
+
+        // 2. Track & Walls Generator
+        const trackColor1 = trackId === 'snow' ? '#cccccc' : '#555555';
+        const trackColor2 = trackId === 'snow' ? '#aaaaaa' : '#444444';
+        const trackTex = this.createCheckerboardTexture(trackColor1, trackColor2, 1);
+        const trackMat = new THREE.MeshLambertMaterial({ map: trackTex });
+        const wallMat = new THREE.MeshLambertMaterial({ color: trackId==='snow' ? 0x88bbff : (trackId==='desert'? 0xaa5522 : 0xaaaaaa) });
+
+        const buildSegment = (x, z, w, l, rotY) => {
+            // Road Mesh
+            const geo = new THREE.BoxGeometry(w, 0.1, l);
+            const mesh = new THREE.Mesh(geo, trackMat);
+            mesh.position.set(x, 0.05, z);
+            mesh.rotation.y = rotY;
+            mesh.receiveShadow = true;
+            this.scene.add(mesh);
+
+            // Walls (Left & Right relative to rotation)
+            const addWall = (offsetX) => {
+                const wGeo = new THREE.BoxGeometry(2, 2, l);
+                const wMesh = new THREE.Mesh(wGeo, wallMat);
+                // Calculate local offset to global
+                const gx = x + Math.cos(rotY) * offsetX;
+                const gz = z - Math.sin(rotY) * offsetX;
+                wMesh.position.set(gx, 1, gz);
+                wMesh.rotation.y = rotY;
+                wMesh.castShadow = true;
+                wMesh.receiveShadow = true;
+                this.scene.add(wMesh);
+
+                const shape = new CANNON.Box(new CANNON.Vec3(1, 1, l/2));
+                const body = new CANNON.Body({ mass: 0, material: this.groundMat });
+                body.addShape(shape);
+                body.position.set(gx, 1, gz);
+                body.quaternion.setFromAxisAngle(new CANNON.Vec3(0,1,0), rotY);
+                this.world.addBody(body);
+            };
+
+            addWall(w/2 + 1); // Right wall
+            addWall(-w/2 - 1); // Left wall
+        };
+
+        // Standard Circuit Layout for all environments
+        buildSegment(0, -50, 24, 100, 0); // Main Straight
+        buildSegment(0, -125, 24, 50, 0); // Straight continued
+        buildSegment(-30, -170, 24, 60, Math.PI/4); // Curve Right
+        buildSegment(-70, -210, 24, 60, Math.PI/2); // Curve Right
+        buildSegment(-110, -170, 24, 60, 3*Math.PI/4); // Curve Right
+        buildSegment(-110, -50, 24, 180, 0); // Back Straight
+        buildSegment(-80, 50, 24, 60, -Math.PI/4); // Curve Left back to start
+        buildSegment(-40, 70, 24, 40, -Math.PI/2); // Curve Left
+        buildSegment(0, 30, 24, 80, 0); // Return Straight
+
+        // 3. Environment Scenery
+        for(let i=0; i<150; i++) {
+            const sx = (Math.random() - 0.5) * 400;
+            const sz = (Math.random() - 0.5) * 400;
+            
+            // Avoid placing on the origin road broadly
+            if (sx > -130 && sx < 30 && sz > -230 && sz < 100) {
+                // simple track clearance check
+                if (Math.abs(sx) < 40 || Math.abs(sx + 110) < 40) continue; 
+            }
+
+            if (trackId === 'forest') this.addTree(sx, sz);
+            else if (trackId === 'desert') this.addCactus(sx, sz);
+            else if (trackId === 'snow') this.addPine(sx, sz);
+        }
+    }
+
+    addTree(x, z) {
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 1, 4), new THREE.MeshLambertMaterial({ color: 0x5c4033 }));
+        trunk.position.set(x, 2, z);
+        trunk.castShadow = true;
+        this.scene.add(trunk);
+
+        const leaves = new THREE.Mesh(new THREE.DodecahedronGeometry(3), new THREE.MeshLambertMaterial({ color: 0x228B22 }));
+        leaves.position.set(x, 5, z);
+        leaves.castShadow = true;
+        this.scene.add(leaves);
+
+        this.addStaticCylinderPhysics(x, z, 1, 4);
+    }
+
+    addCactus(x, z) {
+        const mat = new THREE.MeshLambertMaterial({ color: 0x2e8b57 });
+        const main = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 6), mat);
+        main.position.set(x, 3, z);
+        main.castShadow = true;
+        this.scene.add(main);
+
+        const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 2), mat);
+        arm.position.set(x + 1, 4, z);
+        arm.rotation.z = Math.PI/4;
+        arm.castShadow = true;
+        this.scene.add(arm);
+
+        this.addStaticCylinderPhysics(x, z, 0.6, 6);
+    }
+
+    addPine(x, z) {
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 2), new THREE.MeshLambertMaterial({ color: 0x3e2723 }));
+        trunk.position.set(x, 1, z);
+        trunk.castShadow = true;
+        this.scene.add(trunk);
+
+        const mat = new THREE.MeshLambertMaterial({ color: 0xffffff }); // Snow covered
+        const cone1 = new THREE.Mesh(new THREE.ConeGeometry(3, 5, 8), mat);
+        cone1.position.set(x, 4, z); cone1.castShadow = true; this.scene.add(cone1);
+        const cone2 = new THREE.Mesh(new THREE.ConeGeometry(2.5, 4, 8), mat);
+        cone2.position.set(x, 6.5, z); cone2.castShadow = true; this.scene.add(cone2);
+
+        this.addStaticCylinderPhysics(x, z, 0.5, 2);
+    }
+
+    addStaticCylinderPhysics(x, z, radius, height) {
+        const shape = new CANNON.Cylinder(radius, radius, height, 8);
+        const body = new CANNON.Body({ mass: 0, material: this.groundMat });
+        const q = new CANNON.Quaternion();
+        q.setFromAxisAngle(new CANNON.Vec3(1,0,0), -Math.PI/2);
+        body.addShape(shape, new CANNON.Vec3(0,0,0), q);
+        body.position.set(x, height/2, z);
+        this.world.addBody(body);
+    }
+
+    updatePhysics() {
+        // Speed Calculation
+        const speedKmh = this.chassisBody.velocity.length() * 3.6;
+        document.getElementById('speed').innerText = Math.floor(speedKmh);
+        
+        // RPM Bar Visuals
+        const rpm = Math.min((speedKmh % 100) / 100, 1.0);
+        document.getElementById('rpm-bar').style.width = `${rpm * 100}%`;
+
+        // Steering
+        let steerTarget = 0;
+        if (this.keys.a) steerTarget = this.carParams.maxSteerVal;
+        if (this.keys.d) steerTarget = -this.carParams.maxSteerVal;
+        
+        // Speed sensitive steering (less steering at high speed)
+        const speedFactor = Math.min(speedKmh / 150, 1.0);
+        steerTarget *= (1.0 - speedFactor * 0.4); 
+
+        this.vehicle.setSteeringValue(steerTarget, 0);
+        this.vehicle.setSteeringValue(steerTarget, 1);
+
+        // Drive Force
+        let engineForce = 0;
+        if (this.keys.w) engineForce = -this.carParams.engineForce;
+        if (this.keys.s) engineForce = this.carParams.engineForce / 2; // Reverse/Brake
+
+        this.vehicle.applyEngineForce(engineForce, 2);
+        this.vehicle.applyEngineForce(engineForce, 3);
+
+        // Brakes & Drifting (Handbrake)
+        let braking = 0;
+        if (this.keys.space) {
+            braking = this.carParams.brakeForce;
+            // Reduce rear friction to induce drift
+            this.vehicle.wheelInfos[2].frictionSlip = this.carParams.driftFriction; 
+            this.vehicle.wheelInfos[3].frictionSlip = this.carParams.driftFriction;
+        } else {
+            // Restore friction
+            this.vehicle.wheelInfos[2].frictionSlip = this.carParams.frictionSlip;
+            this.vehicle.wheelInfos[3].frictionSlip = this.carParams.frictionSlip;
+        }
+
+        this.vehicle.setBrake(braking, 2);
+        this.vehicle.setBrake(braking, 3);
+
+        // Step Physics World
+        this.world.step(1 / 60, this.clock.getDelta(), 3);
+
+        // Sync Car Mesh Position
+        this.carGroup.position.copy(this.chassisBody.position);
+        this.carGroup.quaternion.copy(this.chassisBody.quaternion);
+
+        // Sync Wheel Meshes
+        for (let i = 0; i < this.vehicle.wheelInfos.length; i++) {
+            this.vehicle.updateWheelTransform(i);
+            const t = this.vehicle.wheelInfos[i].worldTransform;
+            
+            // Sync Visuals
+            this.wheelMeshes[i].position.copy(t.position);
+            this.wheelMeshes[i].quaternion.copy(t.quaternion);
+            
+            // Sync hidden physics wheel bodies (for raycast interactions)
+            this.wheelBodies[i].position.copy(t.position);
+            this.wheelBodies[i].quaternion.copy(t.quaternion);
+        }
+    }
+
+    updateCamera() {
+        // Smooth Follow Camera
+        const targetOffset = new THREE.Vector3(0, 3.5, 7); // Behind and above
+        const targetPos = targetOffset.applyMatrix4(this.carGroup.matrixWorld);
+        
+        // Look ahead based on velocity
+        const lookTarget = this.carGroup.position.clone();
+        const velVec = new THREE.Vector3(this.chassisBody.velocity.x, 0, this.chassisBody.velocity.z);
+        lookTarget.add(velVec.multiplyScalar(0.2));
+
+        this.camera.position.lerp(targetPos, 0.15);
+        this.camera.lookAt(lookTarget);
+    }
+
+    animate() {
+        requestAnimationFrame(() => this.animate());
+        
+        this.updatePhysics();
+        this.updateCamera();
+
+        this.renderer.render(this.scene, this.camera);
+    }
+}
+
+// Start Application once module loads
+window.onload = () => {
+    new RacingGame();
+};
+</script>
+</body>
+</html>
